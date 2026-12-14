@@ -3,11 +3,13 @@ package net.mhu.solstation.model
 import android.content.Context
 import org.json.JSONObject
 
-data class GpsDeviceConfig(
+/**
+ * GPS and environment beacon (ESP32 that broadcasts BLE advertisements, see BLE_ADVERTISEMENT_SPEC.md).
+ * A blank [macAddr] accepts the first GPS beacon that the scan finds.
+ */
+data class GpsBeaconConfig(
     val enabled: Boolean = true,
-    val macAddr: String = "18:8B:0E:93:07:1E",
-    val alias: String = "ESP32_MODBUS",
-    val deviceId: Int = 255,
+    val macAddr: String = "",
     val name: String = "BLE_ESP"
 )
 
@@ -54,7 +56,7 @@ data class InfluxDb2Config(
 
 data class AppConfig(
     val enablePolling: Boolean = true,
-    val gps: GpsDeviceConfig = GpsDeviceConfig(),
+    val gps: GpsBeaconConfig = GpsBeaconConfig(),
     val charger: ChargerDeviceConfig = ChargerDeviceConfig(),
     val battery: BatteryDeviceConfig = BatteryDeviceConfig(),
     val fridge: FridgeDeviceConfig = FridgeDeviceConfig(),
@@ -68,11 +70,11 @@ class ConfigRepository(context: Context) {
     fun loadConfig(): AppConfig {
         return AppConfig(
             enablePolling = prefs.getBoolean("enable_polling", true),
-            gps = GpsDeviceConfig(
+            // "gps_beacon_mac" replaces "gps_mac": the old key holds the MAC of the previous GATT device,
+            // and that filter would reject the new beacon.
+            gps = GpsBeaconConfig(
                 enabled = prefs.getBoolean("gps_enabled", true),
-                macAddr = prefs.getString("gps_mac", "18:8B:0E:93:07:1E") ?: "18:8B:0E:93:07:1E",
-                alias = prefs.getString("gps_alias", "ESP32_MODBUS") ?: "ESP32_MODBUS",
-                deviceId = prefs.getInt("gps_device_id", 255),
+                macAddr = prefs.getString("gps_beacon_mac", "") ?: "",
                 name = prefs.getString("gps_name", "BLE_ESP") ?: "BLE_ESP"
             ),
             charger = ChargerDeviceConfig(
@@ -119,9 +121,7 @@ class ConfigRepository(context: Context) {
             putBoolean("enable_polling", config.enablePolling)
 
             putBoolean("gps_enabled", config.gps.enabled)
-            putString("gps_mac", config.gps.macAddr.trim())
-            putString("gps_alias", config.gps.alias.trim())
-            putInt("gps_device_id", config.gps.deviceId)
+            putString("gps_beacon_mac", config.gps.macAddr.trim())
             putString("gps_name", config.gps.name.trim())
 
             putBoolean("charger_enabled", config.charger.enabled)

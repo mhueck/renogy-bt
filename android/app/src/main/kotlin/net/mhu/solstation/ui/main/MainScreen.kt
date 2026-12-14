@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import net.mhu.solstation.ble.ScannedBleDevice
+import net.mhu.solstation.ble.beacon.VanBeacon
 import net.mhu.solstation.model.AppConfig
 import net.mhu.solstation.model.ConnectionPhase
 import net.mhu.solstation.model.DeviceHealth
@@ -236,6 +237,9 @@ private fun DashboardTab(
         }
         if (monitorState.fridgeHealth.phase == ConnectionPhase.ERROR) {
             add("Dometic Fridge (${monitorState.fridgeHealth.consecutiveFailures}x): ${monitorState.fridgeHealth.lastError ?: "Unreachable"}")
+        }
+        if (monitorState.gpsHealth.phase == ConnectionPhase.ERROR) {
+            add("GPS Beacon: ${monitorState.gpsHealth.lastError ?: "Not updating"}")
         }
     }
 
@@ -445,29 +449,29 @@ private fun DashboardTab(
             }
         }
 
-        // 5. GPS & Environmental Card (BLE_ESP only + Last Known Good persistence)
+        // 5. GPS & Environment Card (BLE advertisement beacon + Last Known Good persistence)
         val gps = monitorState.gpsEnvData
         val gpsHealth = monitorState.gpsHealth
+        val gpsStatus = monitorState.gpsStatusData
         StatusCard(
             title = "GPS & Environment (${monitorState.gpsSource})",
             updatedAt = monitorState.gpsUpdatedAt,
-            health = gpsHealth,
-            onRetry = onRetryNow
+            health = gpsHealth
         ) {
             KeyValueRow(
                 "Coordinates",
                 if (monitorState.currentLat != null && monitorState.currentLon != null) {
                     "${fmt(monitorState.currentLat, 5)}, ${fmt(monitorState.currentLon, 5)}"
                 } else {
-                    "Unresolved (waiting for first BLE_ESP fix while driving)"
+                    "Unresolved (waiting for the first beacon fix)"
                 }
             )
             if (gpsHealth.phase == ConnectionPhase.STANDBY) {
                 Text(
                     text = if (monitorState.currentLat != null && monitorState.currentLon != null) {
-                        "ESP32 GPS is off (normal when parked) — using last known good location"
+                        "No beacon received (normal when the ignition is off) — using last known good location"
                     } else {
-                        "ESP32 GPS is off (only powered while driving)"
+                        "Waiting for the GPS beacon (it has power only when the ignition is on)"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -475,22 +479,54 @@ private fun DashboardTab(
                 )
             }
             if (gps.isNotEmpty()) {
-                val isParkedOrStale = gpsHealth.phase != ConnectionPhase.CONNECTED
-                Column(modifier = Modifier.alpha(if (isParkedOrStale) 0.7f else 1f)) {
-                    if (isParkedOrStale) {
+                val isStale = gpsHealth.phase != ConnectionPhase.RECEIVING
+                Column(modifier = Modifier.alpha(if (isStale) 0.7f else 1f)) {
+                    if (isStale) {
                         Text(
-                            text = "Last recorded sensor reading while driving",
+                            text = "Last reading received from the beacon",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 4.dp)
                         )
                     }
-                    KeyValueRow("Altitude / Speed", "${gps["alt"] ?: "-"} m • ${fmt(gps["speed"], 1)} km/h (Sats: ${gps["satellites"] ?: "-"})")
-                    if (gps.containsKey("temperature")) {
-                        KeyValueRow("BME680 Temp / Humidity", "${fmt(gps["temperature"], 2)} °C • ${fmt(gps["humidity"], 2)} %")
-                        KeyValueRow("Pressure / Gas", "${fmt(gps["pressure"], 1)} hPa • ${gps["gas_resistance"] ?: "-"} Ω")
+                    val hasFix = (gps["gps_fix"] as? Number)?.toInt() == 1
+                    KeyValueRow(
+                        "GPS Fix",
+                        when {
+                            hasFix -> "Yes (${gps["satellites"] ?: "-"} satellites)"
+                            gps.containsKey("satellites") -> "Searching (${gps["satellites"]} satellites)"
+                            else -> "GPS module not responding"
+                        }
+                    )
+                    if (hasFix) {
+                        KeyValueRow("Altitude / Speed", "${gps["alt"] ?: "-"} m • ${fmt(gps["speed"], 1)} km/h")
                     }
+                    if (gps.containsKey("temperature")) {
+                        KeyValueRow("BME680 Temp / Humidity", "${fmt(gps["temperature"], 2)} °C • ${fmt(gps["humidity"], 1)} %")
+                        KeyValueRow("Pressure", "${fmt(gps["pressure"], 1)} hPa")
+                    } else {
+                        KeyValueRow("BME680", "Not responding")
+                    }
+                    KeyValueRow("Signal", "${monitorState.gpsRssi ?: "-"} dBm • ${monitorState.gpsBeaconAddress ?: "-"}")
                 }
+            }
+            if (gpsStatus.isNotEmpty()) {
+                val resetCode = (gpsStatus["reset_reason"] as? Number)?.toInt() ?: 0
+                KeyValueRow(
+                    "Beacon Uptime",
+                    "${formatUptime((gpsStatus["uptime_s"] as? Number)?.toLong())} (fw ${gpsStatus["fw_version"] ?: "-"})"
+                )
+                KeyValueRow("Last Reset", "${VanBeacon.resetReasonLabel(resetCode)} • boot #${gpsStatus["boot_count"] ?: "-"}")
+                KeyValueRow(
+                    "Resets WDT / Panic / Brownout / SW",
+                    "${gpsStatus["wdt_resets"] ?: "-"} / ${gpsStatus["panic_resets"] ?: "-"} / " +
+                        "${gpsStatus["brownout_resets"] ?: "-"} / ${gpsStatus["sw_resets"] ?: "-"}"
+                )
+                KeyValueRow(
+                    "Recoveries GPS / BME680 / BLE",
+                    "${gpsStatus["sensor0_recoveries"] ?: "-"} / ${gpsStatus["sensor1_recoveries"] ?: "-"} / " +
+                        "${gpsStatus["ble_recoveries"] ?: "-"}"
+                )
             }
         }
 
@@ -828,9 +864,9 @@ private fun SettingsTab(
         }
 
         // GPS section
-        SectionCard("GPS & Environment ([gps] — BLE Only)") {
+        SectionCard("GPS & Environment Beacon (BLE advertisements)") {
             SwitchRow(
-                label = "Enable BLE_ESP Sensor Polling",
+                label = "Enable GPS Beacon Scan",
                 checked = config.gps.enabled,
                 onCheckedChange = {
                     onConfigChange(config.copy(gps = config.gps.copy(enabled = it)))
@@ -844,37 +880,24 @@ private fun SettingsTab(
                 onScanClick = {
                     onTriggerScan()
                     scanTargetCallback = { dev ->
-                        onConfigChange(
-                            config.copy(
-                                gps = config.gps.copy(
-                                    macAddr = dev.address,
-                                    alias = if (dev.name != "Unknown") dev.name else config.gps.alias
-                                )
-                            )
-                        )
+                        onConfigChange(config.copy(gps = config.gps.copy(macAddr = dev.address)))
                     }
                 }
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = config.gps.alias,
-                    onValueChange = {
-                        onConfigChange(config.copy(gps = config.gps.copy(alias = it)))
-                    },
-                    label = { Text("Alias") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = config.gps.name,
-                    onValueChange = {
-                        onConfigChange(config.copy(gps = config.gps.copy(name = it)))
-                    },
-                    label = { Text("Measurement") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            Text(
+                text = "Leave the MAC address blank to use the first GPS beacon found.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = config.gps.name,
+                onValueChange = {
+                    onConfigChange(config.copy(gps = config.gps.copy(name = it)))
+                },
+                label = { Text("Measurement") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         Button(
@@ -1001,6 +1024,7 @@ private fun BleScannerDialog(
 private fun ConnectionBadge(health: DeviceHealth) {
     val (label, bgColor, textColor) = when (health.phase) {
         ConnectionPhase.CONNECTED -> Triple("Connected", Color(0xFF1B5E20), Color.White)
+        ConnectionPhase.RECEIVING -> Triple("Receiving", Color(0xFF1B5E20), Color.White)
         ConnectionPhase.CONNECTING -> Triple("Polling...", Color(0xFFE65100), Color.White)
         ConnectionPhase.ERROR -> Triple(
             "Unreachable (${health.consecutiveFailures}x)",
@@ -1186,6 +1210,14 @@ private fun MacAddressField(
             Text("Scan")
         }
     }
+}
+
+private fun formatUptime(seconds: Long?): String {
+    if (seconds == null) return "-"
+    val h = seconds / 3600
+    val m = (seconds % 3600) / 60
+    val sec = seconds % 60
+    return if (h > 0) "${h}h ${m}m" else if (m > 0) "${m}m ${sec}s" else "${sec}s"
 }
 
 private fun fmt(value: Any?, decimals: Int): String {

@@ -17,11 +17,11 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import net.mhu.solstation.MainActivity
-import net.mhu.solstation.ble.BleEspClient
 import net.mhu.solstation.ble.DCChargerClient
 import net.mhu.solstation.ble.DometicClient
 import net.mhu.solstation.ble.EcoWorthyClient
 import net.mhu.solstation.ble.SolarBleGattServer
+import net.mhu.solstation.ble.beacon.BeaconScanner
 import net.mhu.solstation.model.AppConfig
 import net.mhu.solstation.model.ConfigRepository
 import net.mhu.solstation.model.ConnectionPhase
@@ -38,6 +38,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -45,9 +46,13 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -104,16 +109,19 @@ class SolarMonitorService : Service() {
     private var gattServer: SolarBleGattServer? = null
     private var chargerClient: DCChargerClient? = null
     private var batteryClient: EcoWorthyClient? = null
-    private var gpsClient: BleEspClient? = null
+    @Volatile
+    private var beaconScanner: BeaconScanner? = null
     private var fridgeClient: DometicClient? = null
 
     /**
      * A Bluetooth off/on or stack restart silently kills the GATT server and advertiser, and
      * nothing else would bring them back. Sensor clients need no help: they reconnect on their own.
+     * The beacon scan would recover on its own too, but a restart now saves up to two minutes.
      */
     private val bluetoothStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) != BluetoothAdapter.STATE_ON) return
+            beaconScanner?.requestRestart("Bluetooth turned on")
             val server = gattServer ?: return
             AppLogger.info("Bluetooth turned on, restarting BLE GATT Server")
             try {
@@ -230,6 +238,9 @@ class SolarMonitorService : Service() {
         }
         if (s.fridgeHealth.phase == ConnectionPhase.ERROR) {
             warnings.add("Fridge unreachable (${s.fridgeHealth.consecutiveFailures}x)")
+        }
+        if (s.gpsHealth.phase == ConnectionPhase.ERROR) {
+            warnings.add("GPS beacon data frozen")
         }
 
         val batSummary = if (s.batteryData.isNotEmpty()) {
@@ -350,17 +361,16 @@ class SolarMonitorService : Service() {
 
         val oldCharger = chargerClient
         val oldBattery = batteryClient
-        val oldGps = gpsClient
         val oldFridge = fridgeClient
         chargerClient = null
         batteryClient = null
-        gpsClient = null
         fridgeClient = null
+        // The scan stops when the pipeline coroutine that runs it is cancelled.
+        beaconScanner = null
 
         return {
             try { oldCharger?.disconnect(refreshCache = false) } catch (_: Exception) {}
             try { oldBattery?.disconnect(refreshCache = false) } catch (_: Exception) {}
-            try { oldGps?.disconnect(refreshCache = false) } catch (_: Exception) {}
             try { oldFridge?.disconnect(refreshCache = false) } catch (_: Exception) {}
         }
     }
@@ -397,7 +407,8 @@ class SolarMonitorService : Service() {
 
         val chargerEnabled = config.charger.enabled && config.charger.macAddr.isNotBlank()
         val batteryEnabled = config.battery.enabled && config.battery.macAddr.isNotBlank()
-        val gpsEnabled = config.gps.enabled && config.gps.macAddr.isNotBlank()
+        // The beacon needs no MAC address: a blank one accepts the first GPS beacon found.
+        val gpsEnabled = config.gps.enabled
         val fridgeEnabled = config.fridge.enabled && config.fridge.macAddr.isNotBlank()
 
         _state.update {
@@ -446,8 +457,16 @@ class SolarMonitorService : Service() {
             EcoWorthyClient(applicationContext, config.battery).also { batteryClient = it }
         } else null
 
-        val gps = if (gpsEnabled) {
-            BleEspClient(applicationContext, config.gps).also { gpsClient = it }
+        // One scan receives all van sensor boards. If you add a board type, also start the scan when its
+        // pipeline is enabled.
+        val scanner = if (gpsEnabled) {
+            BeaconScanner(applicationContext).also { beaconScanner = it }
+        } else null
+        val gpsBeacon = if (gpsEnabled) {
+            // The wake lock prevents a CPU suspend during the HTTP write, as for the poll loops.
+            GpsBeaconPipeline(config, repo, _state) { data ->
+                withPollWakeLock(timeoutMs = 30_000L) { processData(data, config) }
+            }
         } else null
 
         val fridge = if (fridgeEnabled) {
@@ -458,7 +477,21 @@ class SolarMonitorService : Service() {
             if (config.enablePolling) {
                 val jobs = mutableListOf<Job>()
                 jobs.add(launch { weatherPollLoop() })
-                jobs.add(launch { gpsLoop(gps, config, repo) })
+                if (scanner != null) {
+                    jobs.add(launch { scanner.run() })
+                    gpsBeacon?.let { p -> jobs.add(launch { p.run(scanner.packets) }) }
+                    // The poll loops refresh the notification, but the beacon has no poll loop.
+                    jobs.add(launch {
+                        _state.map { it.gpsHealth.phase }.distinctUntilChanged().drop(1)
+                            .collect {
+                                try {
+                                    refreshStatusNotification()
+                                } catch (e: Exception) {
+                                    AppLogger.debug("Notification refresh failed: ${e.message}")
+                                }
+                            }
+                    })
+                }
                 if (charger != null || battery != null) {
                     jobs.add(launch { chargerBatteryLoop(charger, battery, config) })
                 }
@@ -470,7 +503,9 @@ class SolarMonitorService : Service() {
                 // Single-shot execution (non-fatal per device)
                 withPollWakeLock {
                     pollChargerAndBatteryOnce(charger, battery, config)
-                    pollGpsOnce(gps, config, repo)
+                    if (scanner != null) {
+                        pollBeaconsOnce(scanner, gpsBeacon)
+                    }
                     if (fridge != null) {
                         pollFridgeOnce(fridge, config, initialWaitMs = 5_000L)
                     }
@@ -481,6 +516,19 @@ class SolarMonitorService : Service() {
         } catch (e: Exception) {
             AppLogger.error("Monitor pipeline error", e)
         }
+    }
+
+    /**
+     * Single-shot mode: one scan for all board pipelines. Each pipeline must subscribe before the scan starts,
+     * because BeaconScanner.packets does not replay packets. An UNDISPATCHED launch subscribes immediately.
+     */
+    private suspend fun pollBeaconsOnce(scanner: BeaconScanner, gps: GpsBeaconPipeline?) = coroutineScope {
+        val waits = listOfNotNull(
+            gps?.let { p -> launch(start = CoroutineStart.UNDISPATCHED) { p.pollOnce(scanner.packets, 15_000L) } }
+        )
+        val scan = launch { scanner.run() }
+        waits.joinAll()
+        scan.cancel()
     }
 
     private suspend fun chargerBatteryLoop(
@@ -639,132 +687,6 @@ class SolarMonitorService : Service() {
 
         refreshStatusNotification()
         return chargerOk && batteryOk
-    }
-
-    private suspend fun gpsLoop(
-        gps: BleEspClient?,
-        config: AppConfig,
-        repo: ConfigRepository
-    ) {
-        if (gps == null) return
-        while (currentCoroutineContext().isActive) {
-            val startMs = System.currentTimeMillis()
-            val ok = try {
-                withPollWakeLock(timeoutMs = 30_000L) {
-                    pollGpsOnce(gps, config, repo)
-                }
-            } catch (e: Exception) {
-                currentCoroutineContext().ensureActive()
-                AppLogger.debug("GPS loop check skipped: ${e.message}")
-                false
-            }
-            if (!ok) {
-                interruptibleDelay(45_000L)
-            } else {
-                val elapsedMs = System.currentTimeMillis() - startMs
-                val sleepMs = max(100L, 12_000L - elapsedMs)
-                interruptibleDelay(sleepMs)
-            }
-        }
-    }
-
-    private suspend fun pollGpsOnce(
-        gps: BleEspClient?,
-        config: AppConfig,
-        repo: ConfigRepository
-    ): Boolean {
-        if (gps == null) return true
-
-        val attemptAt = System.currentTimeMillis()
-        // Only show CONNECTING when already active; when parked (STANDBY), check quietly
-        _state.update {
-            if (it.gpsHealth.phase == ConnectionPhase.STANDBY) {
-                it.copy(gpsHealth = it.gpsHealth.copy(lastAttemptMillis = attemptAt))
-            } else {
-                it.copy(
-                    gpsHealth = it.gpsHealth.copy(
-                        phase = ConnectionPhase.CONNECTING,
-                        lastAttemptMillis = attemptAt
-                    )
-                )
-            }
-        }
-
-        return try {
-            withTimeout(18_000L) { gps.connect() }
-            val data = withTimeout(12_000L) { gps.read() }
-            val lat = (data["lat"] as? Number)?.toDouble()
-            val lon = (data["lon"] as? Number)?.toDouble()
-            val now = System.currentTimeMillis()
-
-            if (lat != null && lon != null && (lat != 0.0 || lon != 0.0)) {
-                repo.saveGpsCoords(lat, lon)
-                _state.update {
-                    it.copy(
-                        currentLat = lat,
-                        currentLon = lon,
-                        gpsSource = "BLE_ESP (${config.gps.alias})",
-                        gpsEnvData = data,
-                        gpsUpdatedAt = now,
-                        gpsHealth = DeviceHealth(
-                            phase = ConnectionPhase.CONNECTED,
-                            lastSuccessMillis = now,
-                            lastAttemptMillis = attemptAt,
-                            consecutiveFailures = 0,
-                            lastError = null
-                        )
-                    )
-                }
-            } else {
-                // Connected over BLE, but ESP32 GPS has no satellite lock yet: keep last known good coordinates
-                _state.update {
-                    it.copy(
-                        gpsSource = if (it.currentLat != null && it.currentLon != null) {
-                            "Last Known Good (BLE_ESP no GPS lock)"
-                        } else {
-                            "BLE_ESP (no GPS lock)"
-                        },
-                        gpsEnvData = data,
-                        gpsUpdatedAt = now,
-                        gpsHealth = DeviceHealth(
-                            phase = ConnectionPhase.CONNECTED,
-                            lastSuccessMillis = now,
-                            lastAttemptMillis = attemptAt,
-                            consecutiveFailures = 0,
-                            lastError = null
-                        )
-                    )
-                }
-            }
-            processData(data, config)
-            true
-        } catch (e: Exception) {
-            currentCoroutineContext().ensureActive()
-            val bleError = e.message ?: e.javaClass.simpleName
-            // Normal when van is parked / ignition off — log at DEBUG and stay in calm STANDBY
-            AppLogger.debug("GPS BLE not active ($bleError) — retaining last known good location")
-            try { gps.disconnect(refreshCache = false) } catch (_: Exception) {}
-            // The catch above also swallows a Stop landing mid-disconnect; don't carry on after it
-            currentCoroutineContext().ensureActive()
-            _state.update {
-                val prev = it.gpsHealth
-                it.copy(
-                    gpsSource = if (it.currentLat != null && it.currentLon != null) {
-                        "Last Known Good"
-                    } else {
-                        "Standby"
-                    },
-                    gpsHealth = DeviceHealth(
-                        phase = ConnectionPhase.STANDBY,
-                        lastSuccessMillis = prev.lastSuccessMillis,
-                        lastAttemptMillis = attemptAt,
-                        consecutiveFailures = 0,
-                        lastError = null
-                    )
-                )
-            }
-            false
-        }
     }
 
     private suspend fun fridgeLoop(

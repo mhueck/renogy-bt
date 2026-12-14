@@ -6,6 +6,8 @@ enum class ConnectionPhase {
     STANDBY,
     CONNECTING,
     CONNECTED,
+    /** Advertisements from a beacon arrive (there is no connection). */
+    RECEIVING,
     ERROR
 }
 
@@ -65,6 +67,10 @@ data class SolarMonitorState(
     val gpsEnvData: Map<String, Any?> = emptyMap(),
     val gpsSource: String = "None",
     val gpsUpdatedAt: Long? = null,
+    val gpsRssi: Int? = null,
+    val gpsBeaconAddress: String? = null,
+    val gpsStatusData: Map<String, Any?> = emptyMap(),
+    val gpsStatusUpdatedAt: Long? = null,
     val currentLat: Double? = null,
     val currentLon: Double? = null,
     val weather: WeatherState? = null

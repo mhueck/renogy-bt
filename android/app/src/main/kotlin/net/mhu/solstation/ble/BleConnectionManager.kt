@@ -17,6 +17,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import net.mhu.solstation.ble.beacon.VanBeacon
 import net.mhu.solstation.service.AppLogger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
@@ -58,6 +59,15 @@ class BleConnectionManager(
         private const val BOND_TIMEOUT_MS = 15_000L
         private const val BOND_START_GRACE_MS = 1_500L
 
+        /** A van sensor beacon has no name, thus show its frame type in the scanner dialog. */
+        private fun beaconLabel(raw: ByteArray?): String? {
+            val frames = VanBeacon.extractFrames(raw)
+            val data = frames.firstOrNull { it.type != VanBeacon.TYPE_STATUS }
+            if (data != null) return VanBeacon.frameTypeLabel(data.type)
+            val status = frames.firstNotNullOfOrNull { VanBeacon.decodeStatus(it) } ?: return null
+            return VanBeacon.frameTypeLabel(status.primaryType)
+        }
+
         @SuppressLint("MissingPermission")
         suspend fun scanDevices(context: Context, durationMs: Long = 5000L): List<ScannedBleDevice> {
             val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -69,7 +79,9 @@ class BleConnectionManager(
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
                     val device = result.device ?: return
                     val address = device.address ?: return
-                    val name = result.scanRecord?.deviceName ?: device.name ?: "Unknown"
+                    val name = result.scanRecord?.deviceName ?: device.name
+                        ?: beaconLabel(result.scanRecord?.bytes)
+                        ?: "Unknown"
                     found[address] = ScannedBleDevice(name = name, address = address, rssi = result.rssi)
                 }
             }

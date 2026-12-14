@@ -1,0 +1,79 @@
+menu "GPS/environment beacon"
+
+    config GEB_GPS_RX_GPIO
+        int "GPIO that receives NMEA data (connect to TX of the GPS module)"
+        range 0 48
+        default 4 if IDF_TARGET_ESP32H2
+        default 4 if IDF_TARGET_ESP32C3
+        default 6 if IDF_TARGET_ESP32C6
+        default 4
+
+    config GEB_GPS_TX_GPIO
+        int "GPIO to RX of the GPS module (-1 = not connected)"
+        range -1 48
+        default -1
+        help
+            The firmware sends no data to the GPS module. Keep -1 unless you need the pin for other software.
+
+    config GEB_GPS_BAUD
+        int "First GPS baud rate to try"
+        default 9600
+        help
+            The ATGM336H uses 9600 baud. If no valid NMEA sentence arrives, the firmware tries
+            115200, 38400, 57600, 19200 and 4800 baud.
+
+    config GEB_I2C_SDA_GPIO
+        int "BME680 SDA GPIO"
+        range 0 48
+        default 10 if IDF_TARGET_ESP32H2
+        default 6 if IDF_TARGET_ESP32C3
+        default 18 if IDF_TARGET_ESP32C6
+        default 6
+
+    config GEB_I2C_SCL_GPIO
+        int "BME680 SCL GPIO"
+        range 0 48
+        default 11 if IDF_TARGET_ESP32H2
+        default 7 if IDF_TARGET_ESP32C3
+        default 19 if IDF_TARGET_ESP32C6
+        default 7
+
+    config GEB_I2C_INTERNAL_PULLUPS
+        bool "Use the internal I2C pull-ups"
+        default y
+        help
+            Most BME680 breakout boards have 10 kOhm pull-ups. The weak internal pull-ups are then an
+            addition and do no harm. Without board pull-ups, use external 4.7 kOhm resistors.
+
+    config GEB_TEMP_OFFSET_CENTI
+        int "Temperature offset in 0.01 degC"
+        range -2000 2000
+        default 0
+        help
+            Added to each temperature value. A sensor near the ESP32 or the GPS module shows a value that
+            is too high. Use a negative offset to correct it, for example -150 for -1.5 degC.
+
+    config GEB_ENV_PERIOD_MS
+        int "BME680 measurement period (ms)"
+        range 1000 9000
+        default 2000
+
+    config GEB_REFRESH_MS
+        int "Advertisement data refresh period (ms)"
+        range 500 5000
+        default 2000
+
+    config GEB_STATUS_EVERY
+        int "Send a status frame each N refreshes"
+        range 2 255
+        default 15
+        help
+            The status frame (uptime, reset reason, reset counters) replaces one data frame.
+            With a 2000 ms refresh, 15 gives one status frame each 30 s.
+
+    config GEB_ADV_INTERVAL_MS
+        int "BLE advertising interval (ms)"
+        range 100 2000
+        default 400
+
+endmenu

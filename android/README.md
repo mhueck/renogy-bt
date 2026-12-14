@@ -5,7 +5,10 @@ An Android application (Kotlin + Jetpack Compose) that replicates the Python `re
   - **Renogy DC-DC / MPPT Charger (`DCChargerClient`)** via Modbus-over-BLE (`0000ffd0-...`)
   - **Eco-Worthy Battery BMS (`EcoWorthyClient`)** (`0000ff00-...`, basic info + optional cell voltages)
   - **Dometic CFX Cooler (`DometicClient`)** supporting both **DDM1** (CFX3, `537a0300-...`) and **DDM2** (CFX2/CFX5, `537a0400-...`) pub/sub protocols, BLE bonding, heartbeat pings, and rolling 1-hour Watt-hour integration (`EnergyWindow`)
-  - **ESP32 GPS + BME680 Sensor (`BleEspClient`)** (`4fafc201-...`) over BLE only (persisting and retaining the last known good location whenever the ESP32 is disconnected or has no satellite lock, avoiding inaccurate Starlink Wi-Fi geolocation)
+- **Van Sensor Beacons (BLE advertisements, no connection)** — see [`BLE_ADVERTISEMENT_SPEC.md`](../BLE_ADVERTISEMENT_SPEC.md) and [`esp32/`](../esp32/README.md):
+  - **GPS + BME680 Beacon** (`BeaconScanner` + `GpsBeaconPipeline`, ESP32 firmware `esp32/gps_env_beacon`): continuous filtered scan for Manufacturer Data `0xFFFF` / `"VS"`, decodes position, speed, altitude, satellites, temperature, humidity and pressure every ~2 s, plus a device status frame (reset reason, reset and recovery counters)
+  - Shows *Standby* when the beacon is silent for 30 s (van ignition off) and *Error* when its data is frozen; persists and retains the last known good location whenever the beacon is off or has no satellite lock, avoiding inaccurate Starlink Wi-Fi geolocation
+  - Optional MAC filter (blank = first beacon found); writes to InfluxDB measurement `BLE_ESP` (configurable, same fields as the previous GATT client) and `BLE_ESP_status`, tagged `__client=VanBeacon`
 - **Open-Meteo Weather Polling**:
   - Polls current temperature, WMO weather code, and 3-day forecast every 60 seconds using resolved GPS coordinates
 - **BLE GATT Server (`SolarBLE`) for ESP32 Display**:
@@ -72,3 +75,4 @@ Alternatives:
 1. Open **SolStation** and grant the Bluetooth (Scan / Connect / Advertise) and Notification permissions.
 2. On Android, open **Settings → Apps → SolStation → App battery usage** and set it to **Unrestricted** so Android never throttles continuous background BLE polling or `SolarBLE` GATT server advertising.
 3. Open the **Settings** tab in the app, verify your BLE MAC addresses and InfluxDB 2.0 URL / Org / Bucket / Token, tap **Save Settings & Apply**, and tap **Start**.
+4. For the GPS beacon, the MAC address can stay blank: the app uses the first beacon it receives. Set it if more than one GPS beacon can be in range (for example, another van with the same firmware).

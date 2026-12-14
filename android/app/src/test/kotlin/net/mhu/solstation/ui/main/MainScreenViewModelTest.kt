@@ -1,6 +1,5 @@
 package net.mhu.solstation.ui.main
 
-import net.mhu.solstation.ble.BleEspClient
 import net.mhu.solstation.ble.BleUtils
 import net.mhu.solstation.ble.DCChargerClient
 import net.mhu.solstation.ble.DometicClient
