@@ -49,10 +49,17 @@ data class InfluxStatusState(
     val lastError: String? = null
 )
 
+data class CloudStatusState(
+    val lastPushTimeMillis: Long? = null,
+    val totalPushes: Int = 0,
+    val lastError: String? = null
+)
+
 data class SolarMonitorState(
     val serviceRunning: Boolean = false,
     val bleServer: BleServerState = BleServerState(),
     val influxStatus: InfluxStatusState = InfluxStatusState(),
+    val cloudStatus: CloudStatusState = CloudStatusState(),
     val batteryHealth: DeviceHealth = DeviceHealth(),
     val batteryData: Map<String, Any?> = emptyMap(),
     val batteryPctChange1h: Double = 0.0,

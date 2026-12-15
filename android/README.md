@@ -19,6 +19,8 @@ An Android application (Kotlin + Jetpack Compose) that replicates the Python `re
     - `0000ff14-0000-1000-8000-00805f9b34fb` — **Fridge** (19 bytes, `<hhhhhHHBBBH`, with live `age` calculated on read; returns 0 bytes before first fridge publish)
 - **InfluxDB 2.0 Integration**:
   - Writes measurements in InfluxDB v2 Line Protocol over HTTP `POST /api/v2/write?org=<org>&bucket=<bucket>&precision=s` (with `Authorization: Token <token>`), tagging string fields and recording numeric fields.
+- **Cloud Push (DynamoDB)**:
+  - Every 5 minutes (retry after 1 minute on error) sends a small JSON status record (battery %, voltage, power, 1 h mean power, temperature, solar/alternator power, fridge temperatures, last known GPS position and data ages) as HTTPS `POST` with an `x-api-key` header. No AWS SDK; the push loop only reads the in-memory state, so a slow network never blocks BLE polling. Backend (API Gateway + Lambda + DynamoDB with 48 h TTL) and field list: [`cloud/`](../cloud/README.md)
 - **Foreground Service & Live UI**:
   - Runs as a persistent Android Foreground Service (`connectedDevice`)
   - Includes a **Dashboard** tab, **Settings** tab (pre-populated from `config.ini` with a built-in BLE device scanner), and a **Logs** tab.

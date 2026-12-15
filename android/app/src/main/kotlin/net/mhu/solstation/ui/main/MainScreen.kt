@@ -578,6 +578,21 @@ private fun DashboardTab(
                 )
             }
         }
+
+        // 8. Cloud push status card
+        StatusCard(
+            title = "Cloud Push",
+            updatedAt = monitorState.cloudStatus.lastPushTimeMillis
+        ) {
+            KeyValueRow("Records Sent", monitorState.cloudStatus.totalPushes.toString())
+            monitorState.cloudStatus.lastError?.let { err ->
+                Text(
+                    text = "Last Error: $err",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
     }
 }
 
@@ -694,6 +709,46 @@ private fun SettingsTab(
                     onConfigChange(config.copy(influxDb2 = config.influxDb2.copy(fieldsFilter = it)))
                 },
                 label = { Text("Fields Filter (comma-separated, blank = all)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Cloud push section
+        SectionCard("Cloud Push (every 5 min)") {
+            SwitchRow(
+                label = "Enable Cloud Push",
+                checked = config.cloud.enabled,
+                onCheckedChange = {
+                    onConfigChange(config.copy(cloud = config.cloud.copy(enabled = it)))
+                }
+            )
+            OutlinedTextField(
+                value = config.cloud.url,
+                onValueChange = {
+                    onConfigChange(config.copy(cloud = config.cloud.copy(url = it)))
+                },
+                label = { Text("Endpoint URL (https://...)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = config.cloud.apiKey,
+                onValueChange = {
+                    onConfigChange(config.copy(cloud = config.cloud.copy(apiKey = it)))
+                },
+                label = { Text("API Key") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = config.cloud.deviceId,
+                onValueChange = {
+                    onConfigChange(config.copy(cloud = config.cloud.copy(deviceId = it)))
+                },
+                label = { Text("Device ID (e.g. van)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )

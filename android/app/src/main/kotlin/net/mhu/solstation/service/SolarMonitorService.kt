@@ -20,13 +20,16 @@ import net.mhu.solstation.MainActivity
 import net.mhu.solstation.ble.DCChargerClient
 import net.mhu.solstation.ble.DometicClient
 import net.mhu.solstation.ble.EcoWorthyClient
+import net.mhu.solstation.ble.EnergyWindow
 import net.mhu.solstation.ble.SolarBleGattServer
 import net.mhu.solstation.ble.beacon.BeaconScanner
 import net.mhu.solstation.model.AppConfig
+import net.mhu.solstation.model.CloudConfig
 import net.mhu.solstation.model.ConfigRepository
 import net.mhu.solstation.model.ConnectionPhase
 import net.mhu.solstation.model.DeviceHealth
 import net.mhu.solstation.model.SolarMonitorState
+import net.mhu.solstation.network.CloudClient
 import net.mhu.solstation.network.InfluxDb2Client
 import net.mhu.solstation.network.WeatherClient
 import kotlinx.coroutines.CancellationException
@@ -72,6 +75,13 @@ class SolarMonitorService : Service() {
         private const val CHANNEL_ID = "solar_monitor_channel"
         private const val NOTIFICATION_ID = 1001
 
+        // The first cloud push waits for the first battery, charger and GPS data.
+        private const val CLOUD_FIRST_PUSH_DELAY_MS = 90_000L
+        private const val CLOUD_PUSH_INTERVAL_MS = 5 * 60_000L
+        private const val CLOUD_RETRY_INTERVAL_MS = 60_000L
+        // If the battery data of the last hour is shorter than this, the push does not send the mean power.
+        private const val MIN_BATTERY_COVERAGE_S = 300.0
+
         private val _state = MutableStateFlow(SolarMonitorState())
         val state: StateFlow<SolarMonitorState> = _state.asStateFlow()
 
@@ -112,6 +122,9 @@ class SolarMonitorService : Service() {
     @Volatile
     private var beaconScanner: BeaconScanner? = null
     private var fridgeClient: DometicClient? = null
+
+    /** Battery power samples (W, negative: discharge) for the mean power of the last hour. */
+    private val batteryEnergy = EnergyWindow()
 
     /**
      * A Bluetooth off/on or stack restart silently kills the GATT server and advertiser, and
@@ -410,6 +423,7 @@ class SolarMonitorService : Service() {
         // The beacon needs no MAC address: a blank one accepts the first GPS beacon found.
         val gpsEnabled = config.gps.enabled
         val fridgeEnabled = config.fridge.enabled && config.fridge.macAddr.isNotBlank()
+        val cloudEnabled = config.cloud.enabled && config.cloud.url.isNotBlank()
 
         _state.update {
             it.copy(
@@ -498,6 +512,9 @@ class SolarMonitorService : Service() {
                 if (fridge != null) {
                     jobs.add(launch { fridgeLoop(fridge, config) })
                 }
+                if (cloudEnabled) {
+                    jobs.add(launch { cloudPushLoop(config.cloud) })
+                }
                 jobs.forEach { it.join() }
             } else {
                 // Single-shot execution (non-fatal per device)
@@ -508,6 +525,9 @@ class SolarMonitorService : Service() {
                     }
                     if (fridge != null) {
                         pollFridgeOnce(fridge, config, initialWaitMs = 5_000L)
+                    }
+                    if (cloudEnabled) {
+                        pushToCloud(config.cloud)
                     }
                 }
             }
@@ -644,6 +664,7 @@ class SolarMonitorService : Service() {
                 val temp = (bData["temperature"] as? Number)?.toDouble() ?: 0.0
                 val pctChange = server?.updateBattery(pct, pwr, volt, temp) ?: 0.0
                 val now = System.currentTimeMillis()
+                batteryEnergy.add(System.nanoTime() / 1_000_000_000.0, pwr)
 
                 // Update state to CONNECTED immediately before any slow InfluxDB HTTP write
                 _state.update {
@@ -774,6 +795,54 @@ class SolarMonitorService : Service() {
                 )
             }
             refreshStatusNotification()
+            false
+        }
+    }
+
+    /**
+     * Sends the status record to the cloud endpoint at a fixed interval. This loop only reads [_state].
+     * Thus a slow network or a server error does not stop a BLE poll loop.
+     */
+    private suspend fun cloudPushLoop(config: CloudConfig) {
+        delay(CLOUD_FIRST_PUSH_DELAY_MS)
+        while (currentCoroutineContext().isActive) {
+            // The wake lock prevents a CPU suspend during the HTTP request, as for the poll loops.
+            val ok = withPollWakeLock(timeoutMs = 30_000L) { pushToCloud(config) }
+            delay(if (ok) CLOUD_PUSH_INTERVAL_MS else CLOUD_RETRY_INTERVAL_MS)
+        }
+    }
+
+    /**
+     * Sends one status record. Returns false if the push gave an error.
+     * This function throws only a [CancellationException].
+     */
+    private suspend fun pushToCloud(config: CloudConfig): Boolean {
+        return try {
+            val nowSec = System.nanoTime() / 1_000_000_000.0
+            val coverage = batteryEnergy.coverageSeconds(nowSec)
+            val avgPower = if (coverage >= MIN_BATTERY_COVERAGE_S) {
+                batteryEnergy.wattHours(nowSec) * 3600.0 / coverage
+            } else null
+            val payload = CloudClient.buildPayload(
+                _state.value, config.deviceId, avgPower, System.currentTimeMillis()
+            )
+            CloudClient.push(config, payload)
+            AppLogger.info("Cloud push OK: $payload")
+            _state.update {
+                it.copy(
+                    cloudStatus = it.cloudStatus.copy(
+                        lastPushTimeMillis = System.currentTimeMillis(),
+                        totalPushes = it.cloudStatus.totalPushes + 1,
+                        lastError = null
+                    )
+                )
+            }
+            true
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            val errMsg = e.message ?: e.javaClass.simpleName
+            AppLogger.warn("Cloud push failed: $errMsg")
+            _state.update { it.copy(cloudStatus = it.cloudStatus.copy(lastError = errMsg)) }
             false
         }
     }

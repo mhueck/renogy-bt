@@ -54,6 +54,17 @@ data class InfluxDb2Config(
     val fieldsFilter: String = ""
 )
 
+/**
+ * Push of a small status record to a cloud REST endpoint (API Gateway, Lambda, DynamoDB, see `cloud/`).
+ * The app sends [apiKey] in the `x-api-key` header, thus [url] must use HTTPS.
+ */
+data class CloudConfig(
+    val enabled: Boolean = false,
+    val url: String = "",
+    val apiKey: String = "",
+    val deviceId: String = "van"
+)
+
 data class AppConfig(
     val enablePolling: Boolean = true,
     val gps: GpsBeaconConfig = GpsBeaconConfig(),
@@ -61,7 +72,8 @@ data class AppConfig(
     val battery: BatteryDeviceConfig = BatteryDeviceConfig(),
     val fridge: FridgeDeviceConfig = FridgeDeviceConfig(),
     val bleServer: BleServerConfig = BleServerConfig(),
-    val influxDb2: InfluxDb2Config = InfluxDb2Config()
+    val influxDb2: InfluxDb2Config = InfluxDb2Config(),
+    val cloud: CloudConfig = CloudConfig()
 )
 
 class ConfigRepository(context: Context) {
@@ -112,6 +124,12 @@ class ConfigRepository(context: Context) {
                 bucket = prefs.getString("influx_bucket", "my_db") ?: "my_db",
                 token = prefs.getString("influx_token", "") ?: "",
                 fieldsFilter = prefs.getString("influx_fields", "") ?: ""
+            ),
+            cloud = CloudConfig(
+                enabled = prefs.getBoolean("cloud_enabled", false),
+                url = prefs.getString("cloud_url", "") ?: "",
+                apiKey = prefs.getString("cloud_api_key", "") ?: "",
+                deviceId = prefs.getString("cloud_device_id", "van") ?: "van"
             )
         )
     }
@@ -154,6 +172,11 @@ class ConfigRepository(context: Context) {
             putString("influx_bucket", config.influxDb2.bucket.trim())
             putString("influx_token", config.influxDb2.token.trim())
             putString("influx_fields", config.influxDb2.fieldsFilter.trim())
+
+            putBoolean("cloud_enabled", config.cloud.enabled)
+            putString("cloud_url", config.cloud.url.trim())
+            putString("cloud_api_key", config.cloud.apiKey.trim())
+            putString("cloud_device_id", config.cloud.deviceId.trim())
             apply()
         }
     }
