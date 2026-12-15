@@ -5,3 +5,6 @@ solar-reader.py
 RelayApp.py
 relay.py
 .DS_Store
+
+# AWS SAM build output
+cloud/.aws-sam/

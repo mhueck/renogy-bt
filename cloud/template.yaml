@@ -1,0 +1,148 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  SolStation van telemetry. The write API (POST, write key) gives the record to
+  a Lambda function that writes one DynamoDB item with a TTL of 48 hours. The
+  read API (GET, read key) gives the most recent item.
+
+# The two APIs are separate, because a usage plan key can call all methods of the API stages in its plan.
+# Thus the write key cannot read, and the read key cannot write.
+# Each key has a throttle of approximately 5 requests a minute: 1 token each 12 s, and a bucket of 1 token.
+
+Resources:
+  TelemetryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: device_id
+          AttributeType: S
+        - AttributeName: ts
+          AttributeType: N
+      KeySchema:
+        - AttributeName: device_id
+          KeyType: HASH
+        - AttributeName: ts
+          KeyType: RANGE
+      # The Lambda function sets `ttl` to `ts` + 48 h. DynamoDB deletes an expired item
+      # some time after expiry, thus a query must ignore items with `ttl` < now.
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  TelemetryApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: v1
+      EndpointConfiguration: REGIONAL
+      Auth:
+        ApiKeyRequired: true
+        # The app sends one push each 5 minutes, and one retry each minute after an error (max. 1440 a day).
+        UsagePlan:
+          CreateUsagePlan: PER_API
+          Throttle:
+            RateLimit: 0.0833
+            BurstLimit: 1
+          Quota:
+            Limit: 2000
+            Period: DAY
+
+  TelemetryLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+  TelemetryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: write.handler
+      Runtime: python3.13
+      Architectures:
+        - arm64
+      MemorySize: 128
+      Timeout: 10
+      LoggingConfig:
+        LogGroup: !Ref TelemetryLogGroup
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref TelemetryTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt TelemetryTable.Arn
+      Events:
+        Push:
+          Type: Api
+          Properties:
+            RestApiId: !Ref TelemetryApi
+            Path: /telemetry
+            Method: post
+
+  ReadApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: v1
+      EndpointConfiguration: REGIONAL
+      Auth:
+        ApiKeyRequired: true
+        UsagePlan:
+          CreateUsagePlan: PER_API
+          Throttle:
+            RateLimit: 0.0833
+            BurstLimit: 1
+          Quota:
+            Limit: 2000
+            Period: DAY
+
+  ReadLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+  ReadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: read.handler
+      Runtime: python3.13
+      Architectures:
+        - arm64
+      MemorySize: 128
+      Timeout: 10
+      LoggingConfig:
+        LogGroup: !Ref ReadLogGroup
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref TelemetryTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt TelemetryTable.Arn
+      Events:
+        Latest:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ReadApi
+            Path: /latest
+            Method: get
+
+Outputs:
+  WriteEndpointUrl:
+    Description: Enter this URL in the app (Settings, Cloud Push).
+    Value: !Sub "https://${TelemetryApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/v1/telemetry"
+  WriteApiKeyId:
+    Description: >-
+      The ID of the write key (for the app). To show the key, use
+      aws apigateway get-api-key --include-value --api-key <WriteApiKeyId> --query value --output text
+    Value: !Ref TelemetryApiApiKey
+  ReadEndpointUrl:
+    Description: GET this URL for the most recent record. Optional query parameter device_id (default van).
+    Value: !Sub "https://${ReadApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/v1/latest"
+  ReadApiKeyId:
+    Description: The ID of the read key. Show the key as for WriteApiKeyId.
+    Value: !Ref ReadApiApiKey
+  TableName:
+    Value: !Ref TelemetryTable
