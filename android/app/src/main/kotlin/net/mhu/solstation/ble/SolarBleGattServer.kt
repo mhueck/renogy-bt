@@ -68,10 +68,10 @@ class SolarBleGattServer(
     private var chargerData: ByteArray = ByteArray(4)
     @Volatile
     private var weatherData: ByteArray = ByteArray(28)
+    private class FridgeSnapshot(val head: ByteArray, val updatedAtSec: Double)
+
     @Volatile
-    private var fridgeHead: ByteArray? = null
-    @Volatile
-    private var fridgeUpdatedAtSec: Double = 0.0
+    private var fridgeSnapshot: FridgeSnapshot? = null
 
     @Volatile
     var lastPctChange1h: Double = 0.0
@@ -117,14 +117,14 @@ class SolarBleGattServer(
                 CHARGER_CHAR_UUID -> chargerData
                 WEATHER_CHAR_UUID -> weatherData
                 FRIDGE_CHAR_UUID -> {
-                    val head = fridgeHead
-                    if (head == null) {
+                    val snapshot = fridgeSnapshot
+                    if (snapshot == null) {
                         // Per BLE_CLIENT_SPEC.md: absent or zero-length read means "no fridge configured"
                         ByteArray(0)
                     } else {
                         val nowSec = System.currentTimeMillis() / 1000.0
-                        val age = min(65535, max(0, (nowSec - fridgeUpdatedAtSec).toInt()))
-                        BleUtils.appendFridgeAge(head, age)
+                        val age = min(65535, max(0, (nowSec - snapshot.updatedAtSec).toInt()))
+                        BleUtils.appendFridgeAge(snapshot.head, age)
                     }
                 }
                 else -> {
@@ -333,9 +333,10 @@ class SolarBleGattServer(
     }
 
     fun updateFridge(fridgeDataMap: Map<String, Any?>) {
-        fridgeHead = BleUtils.packFridgeHead(fridgeDataMap)
+        val head = BleUtils.packFridgeHead(fridgeDataMap)
         val secondsSinceUpdate = (fridgeDataMap["seconds_since_update"] as? Number)?.toDouble() ?: 0.0
-        fridgeUpdatedAtSec = (System.currentTimeMillis() / 1000.0) - secondsSinceUpdate
+        val updatedAtSec = (System.currentTimeMillis() / 1000.0) - secondsSinceUpdate
+        fridgeSnapshot = FridgeSnapshot(head = head, updatedAtSec = updatedAtSec)
     }
 
     fun updateWeather(weatherState: WeatherState) {

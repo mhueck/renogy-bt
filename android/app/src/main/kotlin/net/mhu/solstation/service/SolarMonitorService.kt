@@ -169,12 +169,16 @@ class SolarMonitorService : Service() {
                     AppLogger.info("Manual retry requested — waking polling loops immediately")
                     retrySignal.tryEmit(Unit)
                 } else {
-                    startForegroundWithNotification("Solar BLE Monitor running")
+                    if (!startForegroundWithNotification("Solar BLE Monitor running")) {
+                        return START_NOT_STICKY
+                    }
                     startMonitoring()
                 }
             }
             ACTION_RESTART, ACTION_START, null -> {
-                startForegroundWithNotification("Solar BLE Monitor running")
+                if (!startForegroundWithNotification("Solar BLE Monitor running")) {
+                    return START_NOT_STICKY
+                }
                 startMonitoring()
             }
         }
@@ -226,16 +230,24 @@ class SolarMonitorService : Service() {
         }
     }
 
-    private fun startForegroundWithNotification(contentText: String) {
+    private fun startForegroundWithNotification(contentText: String): Boolean {
         val notification = buildNotification(contentText)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: SecurityException) {
+            AppLogger.error("Cannot start foreground service without Bluetooth permissions: ${e.message}")
+            _state.update { it.copy(serviceRunning = false) }
+            stopSelf()
+            false
         }
     }
 

@@ -91,8 +91,11 @@ open class RenogyModbusClient(
                             return ModbusFrameResult.Incomplete(buffer.copyOfRange(startIdx, buffer.size))
                         }
                         val frame = buffer.copyOfRange(startIdx, startIdx + expectedFrameSize)
-                        val rest = buffer.copyOfRange(startIdx + expectedFrameSize, buffer.size)
-                        return ModbusFrameResult.Success(frame, rest)
+                        val expectedCrc = BleUtils.crc16Modbus(frame.copyOfRange(0, frame.size - 2))
+                        if (frame[frame.size - 2] == expectedCrc[0] && frame[frame.size - 1] == expectedCrc[1]) {
+                            val rest = buffer.copyOfRange(startIdx + expectedFrameSize, buffer.size)
+                            return ModbusFrameResult.Success(frame, rest)
+                        }
                     }
                 } else if (op == READ_ERROR) {
                     if (available < 5) {

@@ -10,6 +10,7 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
@@ -32,6 +33,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class ScannedBleDevice(
     val name: String,
@@ -73,7 +75,7 @@ class BleConnectionManager(
             val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
             val adapter = btManager?.adapter ?: return emptyList()
             val scanner = adapter.bluetoothLeScanner ?: return emptyList()
-            val found = LinkedHashMap<String, ScannedBleDevice>()
+            val found = ConcurrentHashMap<String, ScannedBleDevice>()
 
             val callback = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -146,6 +148,15 @@ class BleConnectionManager(
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (gatt !== g) {
+                if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
+                    try {
+                        g.close()
+                    } catch (_: Exception) {
+                    }
+                }
+                return
+            }
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 isConnected = true
                 connectDeferred?.complete(true)
@@ -189,6 +200,7 @@ class BleConnectionManager(
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (gatt !== g) return
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 servicesDeferred?.complete(g.services.orEmpty())
             } else {
@@ -199,6 +211,7 @@ class BleConnectionManager(
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            if (gatt !== g) return
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 currentMtu = mtu
             }
@@ -210,6 +223,7 @@ class BleConnectionManager(
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
+            if (gatt !== g) return
             writeDeferred?.complete(status)
         }
 
@@ -218,6 +232,7 @@ class BleConnectionManager(
             descriptor: BluetoothGattDescriptor,
             status: Int
         ) {
+            if (gatt !== g) return
             descriptorWriteDeferred?.complete(status)
         }
 
@@ -226,6 +241,7 @@ class BleConnectionManager(
             g: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic
         ) {
+            if (gatt !== g) return
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 @Suppress("DEPRECATION")
                 val bytes = characteristic.value?.copyOf() ?: return
@@ -238,6 +254,7 @@ class BleConnectionManager(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
+            if (gatt !== g) return
             val bytes = value.copyOf()
             _notifications.tryEmit(characteristic.uuid to bytes)
         }
@@ -519,7 +536,7 @@ class BleConnectionManager(
                 BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             }
             val initiated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeDescriptor(cccd, value) == BluetoothGatt.GATT_SUCCESS
+                g.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
                 cccd.value = value
@@ -570,7 +587,7 @@ class BleConnectionManager(
             }
 
             val initiated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(characteristic, payload, writeType) == BluetoothGatt.GATT_SUCCESS
+                g.writeCharacteristic(characteristic, payload, writeType) == BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
                 characteristic.writeType = writeType
